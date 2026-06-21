@@ -12,5 +12,6 @@ path = "src/bin/mcp.rs"
 soundgen-core.workspace = true
 soundgen-fmt.workspace = true
 soundgen-io.workspace = true
+soundgen-feedback.workspace = true
 serde.workspace = true
 serde_json.workspace = true

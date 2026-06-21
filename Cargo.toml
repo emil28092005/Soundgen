@@ -8,6 +8,7 @@ members = [
     "crates/soundgen-mcp",
     "crates/soundgen-gui",
     "crates/soundgen-runtime",
+    "crates/soundgen-feedback",
 ]
 resolver = "2"
 
@@ -15,7 +16,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/emil/soundgen"
+repository = "https://github.com/emil28092005/Soundgen"
 
 [workspace.dependencies]
 soundgen-core = { path = "crates/soundgen-core" }
@@ -23,6 +24,7 @@ soundgen-fmt = { path = "crates/soundgen-fmt" }
 soundgen-io = { path = "crates/soundgen-io" }
 soundgen-seq = { path = "crates/soundgen-seq" }
 soundgen-runtime = { path = "crates/soundgen-runtime" }
+soundgen-feedback = { path = "crates/soundgen-feedback" }
 
 hound = "3"
 serde = { version = "1", features = ["derive"] }
@@ -32,3 +34,5 @@ cpal = "0.15"
 eframe = "0.28"
 egui = "0.28"
 egui-file-dialog = "0.6"
+rusqlite = { version = "0.31", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
