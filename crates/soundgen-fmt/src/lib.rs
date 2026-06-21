@@ -37,6 +37,23 @@ pub struct EnvelopeSpec {
     pub release: f32,
 }
 
+/// Vibrato/tremolo spec — LFO for frequency modulation (bird chirps, sirens, etc.).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct VibratoSpec {
+    /// LFO frequency in Hz (e.g., 5-20 for bird chirps).
+    pub rate: f32,
+    /// Depth in cents (e.g., 200-800 for bird chirps, 50 for subtle vibrato).
+    #[serde(default = "default_vibrato_depth")]
+    pub depth: f32,
+    /// Delay before vibrato starts (seconds). Default 0.
+    #[serde(default)]
+    pub delay: f32,
+}
+
+fn default_vibrato_depth() -> f32 {
+    100.0
+}
+
 /// Filter spec with optional cutoff automation.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FilterSpec {
@@ -81,6 +98,9 @@ pub enum ChannelSpec {
         envelope: Option<EnvelopeSpec>,
         #[serde(default)]
         filter: Option<FilterSpec>,
+        /// Optional vibrato/frequency modulation (for bird chirps, sirens, etc.).
+        #[serde(default)]
+        vibrato: Option<VibratoSpec>,
         #[serde(default = "default_volume")]
         volume: f32,
         #[serde(default)]
@@ -93,6 +113,8 @@ pub enum ChannelSpec {
         envelope: Option<EnvelopeSpec>,
         #[serde(default)]
         filter: Option<FilterSpec>,
+        #[serde(default)]
+        vibrato: Option<VibratoSpec>,
         #[serde(default = "default_volume")]
         volume: f32,
         #[serde(default)]
@@ -109,6 +131,8 @@ pub enum ChannelSpec {
         envelope: Option<EnvelopeSpec>,
         #[serde(default)]
         filter: Option<FilterSpec>,
+        #[serde(default)]
+        vibrato: Option<VibratoSpec>,
         #[serde(default = "default_volume")]
         volume: f32,
         #[serde(default)]
@@ -267,6 +291,7 @@ mod tests {
                     release: 0.2,
                 }),
                 filter: None,
+                vibrato: None,
                 volume: 0.8,
                 pan: -0.5,
             }],

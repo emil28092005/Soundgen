@@ -172,6 +172,7 @@ mod tests {
                 frequency: FrequencyAutomation::fixed(440.0),
                 envelope: None,
                 filter: None,
+                vibrato: None,
                 volume: 0.5,
                 pan: 0.0,
             }],

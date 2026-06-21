@@ -1,10 +1,11 @@
 //! Render a [`SoundSpec`] to interleaved stereo `Vec<f32>`.
 use soundgen_core::{
-    ChannelRenderer, Envelope, Filter, FilterType, FrequencyAutomation, NoiseMode, Sweep, VoiceKind,
+    ChannelRenderer, Envelope, Filter, FilterType, FrequencyAutomation, NoiseMode, Sweep, Vibrato,
+    VoiceKind,
 };
 use VoiceKind as VK;
 
-use crate::{ChannelSpec, EnvelopeSpec, FilterSpec, SoundSpec};
+use crate::{ChannelSpec, EnvelopeSpec, FilterSpec, SoundSpec, VibratoSpec};
 
 /// Render a [`SoundSpec`] to interleaved stereo samples (L, R, L, R, ...).
 pub fn render_spec(spec: &SoundSpec) -> Vec<f32> {
@@ -30,25 +31,43 @@ fn build_channel(spec: &ChannelSpec, sr: f32, duration: f32) -> ChannelRenderer 
             frequency,
             envelope,
             filter,
+            vibrato,
             volume,
             pan,
         } => {
             let duty_cycle = soundgen_core::voice::DutyCycle::from_percent(*duty);
             let voice = VK::Pulse(soundgen_core::voice::PulseChannel::new(sr, duty_cycle));
             build_renderer(
-                voice, sr, duration, frequency, envelope, filter, *volume, *pan,
+                voice,
+                sr,
+                duration,
+                frequency,
+                envelope,
+                filter,
+                vibrato.as_ref(),
+                *volume,
+                *pan,
             )
         }
         ChannelSpec::Triangle {
             frequency,
             envelope,
             filter,
+            vibrato,
             volume,
             pan,
         } => {
             let voice = VK::Triangle(soundgen_core::voice::TriangleChannel::new(sr));
             build_renderer(
-                voice, sr, duration, frequency, envelope, filter, *volume, *pan,
+                voice,
+                sr,
+                duration,
+                frequency,
+                envelope,
+                filter,
+                vibrato.as_ref(),
+                *volume,
+                *pan,
             )
         }
         ChannelSpec::Noise {
@@ -56,6 +75,7 @@ fn build_channel(spec: &ChannelSpec, sr: f32, duration: f32) -> ChannelRenderer 
             frequency,
             envelope,
             filter,
+            vibrato: _,
             volume,
             pan,
         } => {
@@ -65,10 +85,9 @@ fn build_channel(spec: &ChannelSpec, sr: f32, duration: f32) -> ChannelRenderer 
             };
             let noise = soundgen_core::voice::NoiseChannel::new(sr, noise_mode);
             let voice = VK::Noise(noise);
-            // Noise "frequency" is a static clock rate — wrap as fixed automation.
             let freq_auto = FrequencyAutomation::fixed(*frequency);
             build_renderer(
-                voice, sr, duration, &freq_auto, envelope, filter, *volume, *pan,
+                voice, sr, duration, &freq_auto, envelope, filter, None, *volume, *pan,
             )
         }
     }
@@ -82,6 +101,7 @@ fn build_renderer(
     frequency: &FrequencyAutomation,
     envelope: &Option<EnvelopeSpec>,
     filter: &Option<FilterSpec>,
+    vibrato: Option<&VibratoSpec>,
     volume: f32,
     pan: f32,
 ) -> ChannelRenderer {
@@ -93,6 +113,11 @@ fn build_renderer(
     // Frequency sweep (only if frequency changes over time)
     if !frequency.is_static() {
         cr = cr.with_freq_sweep(frequency.to_sweep(sr, duration));
+    }
+
+    // Vibrato
+    if let Some(vib) = vibrato {
+        cr = cr.with_vibrato(Vibrato::new(sr, vib.rate, vib.depth));
     }
 
     // Envelope
@@ -150,6 +175,7 @@ mod tests {
                     release: 0.0,
                 }),
                 filter: None,
+                vibrato: None,
                 volume: 0.5,
                 pan: 0.0,
             }],
@@ -178,6 +204,7 @@ mod tests {
                     release: 0.0,
                 }),
                 filter: None,
+                vibrato: None,
                 volume: 0.5,
                 pan: 0.0,
             }],
@@ -223,6 +250,7 @@ mod tests {
                     release: 0.0,
                 }),
                 filter: None,
+                vibrato: None,
                 volume: 0.5,
                 pan: 0.0,
             }],
@@ -255,6 +283,7 @@ mod tests {
                     cutoff_sweep: None,
                     q: 0.707,
                 }),
+                vibrato: None,
                 volume: 0.5,
                 pan: 0.0,
             }],

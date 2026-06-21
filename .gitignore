@@ -6,9 +6,14 @@ release/
 # WAV output (generated, not source)
 *.wav
 /sfx_output/
+/training_sounds/
 
 # User-generated sound specs
 /sound.json
+
+# Feedback database (contains user ratings, keep local)
+/feedback.db
+/feedback_dataset.jsonl
 
 # IDE / editor
 .idea/

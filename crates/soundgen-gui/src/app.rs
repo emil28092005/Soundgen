@@ -144,6 +144,7 @@ impl Default for SoundgenApp {
                     frequency: soundgen_core::FrequencyAutomation::fixed(440.0),
                     envelope: None,
                     filter: None,
+                    vibrato: None,
                     volume: 0.5,
                     pan: 0.0,
                 }],
@@ -940,27 +941,41 @@ impl SoundgenApp {
                                     .clicked()
                                 {
                                     rating = if rating == star { 0 } else { star };
+                                    // Preserve existing feedback text when changing rating
+                                    let existing_fb = self.rating_text.get(&id).cloned();
+                                    let fb_opt = existing_fb
+                                        .as_deref()
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| s.to_string());
                                     if let Some(db) = &mut self.feedback_db {
-                                        let _ = db.update_rating(&id, rating, None);
+                                        let _ = db.update_rating(&id, rating, fb_opt.as_deref());
                                     }
                                     self.feedback_dirty = true;
                                 }
                             }
                         });
 
-                        // Feedback text
+                        // Feedback text — saves on Enter or focus loss
                         let text = self
                             .rating_text
                             .entry(id.clone())
                             .or_insert_with(|| entry.feedback.clone().unwrap_or_default());
-                        ui.add(
+                        let resp = ui.add(
                             egui::TextEdit::singleline(text)
-                                .desired_width(150.0)
+                                .desired_width(120.0)
                                 .hint_text("feedback..."),
                         );
 
-                        // Save feedback button
-                        if ui.button("✓").on_hover_text("Save feedback").clicked() {
+                        // Save on Enter or when focus is lost (after editing)
+                        let should_save =
+                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                        let save_clicked = ui
+                            .button("Save")
+                            .on_hover_text("Save feedback (or press Enter)")
+                            .clicked();
+
+                        if should_save || save_clicked {
                             let fb = self.rating_text.get(&id).cloned();
                             let fb_opt = if fb.as_deref().map(|s| s.is_empty()).unwrap_or(true) {
                                 None
@@ -970,11 +985,30 @@ impl SoundgenApp {
                             if let Some(db) = &mut self.feedback_db {
                                 let _ = db.update_rating(&id, entry.rating, fb_opt.as_deref());
                             }
-                            self.set_status("Feedback saved".to_string());
+                            self.set_status(format!("Feedback saved for {}", entry.name));
+                        }
+
+                        // Show saved indicator if feedback exists in DB
+                        if entry.feedback.is_some()
+                            || self
+                                .rating_text
+                                .get(&id)
+                                .map(|s| !s.is_empty())
+                                .unwrap_or(false)
+                        {
+                            ui.label(
+                                egui::RichText::new("saved")
+                                    .small()
+                                    .color(egui::Color32::from_rgb(100, 200, 120)),
+                            );
                         }
 
                         // Delete button
-                        if ui.button("🗑").on_hover_text("Delete").clicked() {
+                        if ui
+                            .button("Del")
+                            .on_hover_text("Delete this sound from DB")
+                            .clicked()
+                        {
                             if let Some(db) = &mut self.feedback_db {
                                 let _ = db.delete(&id);
                             }
@@ -1041,6 +1075,7 @@ impl SoundgenApp {
                         release: 0.15,
                     }),
                     filter: None,
+                    vibrato: None,
                     volume: 0.5,
                     pan: 0.0,
                 }],
@@ -1132,6 +1167,7 @@ impl SoundgenApp {
                 frequency: soundgen_core::FrequencyAutomation::fixed(440.0),
                 envelope: None,
                 filter: None,
+                vibrato: None,
                 volume: 0.5,
                 pan: 0.0,
             }],
@@ -1169,6 +1205,7 @@ impl SoundgenApp {
                     frequency: soundgen_core::FrequencyAutomation::fixed(440.0),
                     envelope: None,
                     filter: None,
+                    vibrato: None,
                     volume: 0.5,
                     pan: 0.0,
                 });
@@ -1178,6 +1215,7 @@ impl SoundgenApp {
                     frequency: soundgen_core::FrequencyAutomation::fixed(220.0),
                     envelope: None,
                     filter: None,
+                    vibrato: None,
                     volume: 0.4,
                     pan: 0.0,
                 });
@@ -1188,6 +1226,7 @@ impl SoundgenApp {
                     frequency: 8000.0,
                     envelope: None,
                     filter: None,
+                    vibrato: None,
                     volume: 0.3,
                     pan: 0.0,
                 });

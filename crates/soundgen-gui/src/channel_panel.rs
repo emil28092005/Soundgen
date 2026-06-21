@@ -101,6 +101,7 @@ fn channel_controls(ui: &mut Ui, channel: &mut ChannelSpec, _index: usize) -> bo
             frequency,
             envelope,
             filter,
+            vibrato,
             volume,
             pan,
         } => {
@@ -131,12 +132,14 @@ fn channel_controls(ui: &mut Ui, channel: &mut ChannelSpec, _index: usize) -> bo
             frequency,
             envelope,
             filter,
+            vibrato,
             volume,
             pan,
         } => {
             changed |= freq_controls(ui, frequency);
             changed |= envelope_controls(ui, envelope);
             changed |= filter_controls(ui, filter);
+            changed |= vibrato_controls(ui, vibrato);
             changed |= vol_pan_controls(ui, volume, pan);
         }
         ChannelSpec::Noise {
@@ -144,6 +147,7 @@ fn channel_controls(ui: &mut Ui, channel: &mut ChannelSpec, _index: usize) -> bo
             frequency,
             envelope,
             filter,
+            vibrato: _,
             volume,
             pan,
         } => {
@@ -476,5 +480,66 @@ fn vol_pan_controls(ui: &mut Ui, volume: &mut f32, pan: &mut f32) -> bool {
             changed = true;
         }
     });
+    changed
+}
+
+fn vibrato_controls(ui: &mut Ui, vibrato: &mut Option<soundgen_fmt::VibratoSpec>) -> bool {
+    use soundgen_fmt::VibratoSpec;
+    let mut changed = false;
+
+    let has_vibrato = vibrato.is_some();
+
+    ui.horizontal(|ui| {
+        let mut enable = has_vibrato;
+        if ui
+            .checkbox(&mut enable, "Vibrato")
+            .on_hover_text("LFO frequency modulation — for bird chirps, sirens, wobbles")
+            .changed()
+        {
+            if enable && vibrato.is_none() {
+                *vibrato = Some(VibratoSpec {
+                    rate: 10.0,
+                    depth: 200.0,
+                    delay: 0.0,
+                });
+                changed = true;
+            } else if !enable && vibrato.is_some() {
+                *vibrato = None;
+                changed = true;
+            }
+        }
+    });
+
+    if let Some(vib) = vibrato {
+        ui.horizontal(|ui| {
+            ui.label("Rate:");
+            if ui
+                .add(
+                    egui::Slider::new(&mut vib.rate, 0.5..=50.0)
+                        .suffix(" Hz")
+                        .fixed_decimals(1),
+                )
+                .on_hover_text("LFO speed (5-15 Hz = bird chirps, 0.5-2 = subtle vibrato)")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.label("Depth:");
+            if ui
+                .add(
+                    egui::Slider::new(&mut vib.depth, 0.0..=1200.0)
+                        .suffix(" cents")
+                        .fixed_decimals(0),
+                )
+                .on_hover_text(
+                    "Pitch variation (100 = subtle, 600 = wide chirp, 1200 = full octave)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        });
+    }
+
     changed
 }

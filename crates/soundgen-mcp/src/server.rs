@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::Mutex;
 
 use soundgen_feedback::FeedbackDB;
-use soundgen_fmt::PresetRegistry;
+use soundgen_fmt::{PresetRegistry, SoundSpec};
 
 use crate::tools;
 
@@ -168,12 +168,12 @@ fn handle_tools_call(
             tools::render_sound(&spec_json, out_path, db_ref)
         }
         "generate_batch" => {
-            let names: Vec<String> = arguments
-                .get("names")
-                .and_then(|n| n.as_array())
+            let specs: Vec<SoundSpec> = arguments
+                .get("specs")
+                .and_then(|s| s.as_array())
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -182,15 +182,14 @@ fn handle_tools_call(
                 .and_then(|p| p.as_str())
                 .unwrap_or("");
 
-            // Extract DB from mutex for the call
             if let Some(mutex) = db_mutex {
                 if let Ok(mut db) = mutex.lock() {
-                    tools::generate_batch(&names, out_dir, Some(&mut db))
+                    tools::generate_batch(&specs, out_dir, Some(&mut db))
                 } else {
-                    tools::generate_batch(&names, out_dir, None)
+                    tools::generate_batch(&specs, out_dir, None)
                 }
             } else {
-                tools::generate_batch(&names, out_dir, None)
+                tools::generate_batch(&specs, out_dir, None)
             }
         }
         "get_reference_sounds" => {
