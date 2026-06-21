@@ -1,0 +1,26 @@
+# Rust build artifacts
+/target/
+debug/
+release/
+
+# WAV output (generated, not source)
+*.wav
+/sfx_output/
+
+# User-generated sound specs
+/sound.json
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.bak

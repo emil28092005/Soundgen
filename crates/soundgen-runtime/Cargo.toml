@@ -1,0 +1,12 @@
+[package]
+name = "soundgen-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+soundgen-core.workspace = true
+soundgen-fmt.workspace = true
+
+[dev-dependencies]
+soundgen-io.workspace = true

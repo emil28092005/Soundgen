@@ -1,0 +1,19 @@
+[package]
+name = "soundgen-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "soundgen-gui"
+path = "src/main.rs"
+
+[dependencies]
+soundgen-core.workspace = true
+soundgen-fmt.workspace = true
+soundgen-io.workspace = true
+soundgen-seq.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-file-dialog.workspace = true
+serde_json.workspace = true

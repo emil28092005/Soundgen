@@ -1,0 +1,15 @@
+{
+  "name": "click",
+  "duration": 0.05,
+  "sample_rate": 44100,
+  "channels": [
+    {
+      "type": "pulse",
+      "duty": 50,
+      "frequency": { "start": 1000, "end": 1000 },
+      "envelope": { "attack": 0.0, "decay": 0.0, "sustain": 0.0, "release": 0.04 },
+      "volume": 0.3,
+      "pan": 0.0
+    }
+  ]
+}

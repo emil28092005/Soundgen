@@ -1,0 +1,15 @@
+{
+  "name": "coin",
+  "duration": 0.15,
+  "sample_rate": 44100,
+  "channels": [
+    {
+      "type": "pulse",
+      "duty": 50,
+      "frequency": { "start": 800, "end": 1200, "curve": "exponential" },
+      "envelope": { "attack": 0.001, "decay": 0.04, "sustain": 0.0, "release": 0.1 },
+      "volume": 0.5,
+      "pan": 0.0
+    }
+  ]
+}

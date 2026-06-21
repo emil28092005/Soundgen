@@ -1,0 +1,34 @@
+[workspace]
+members = [
+    "crates/soundgen-core",
+    "crates/soundgen-fmt",
+    "crates/soundgen-io",
+    "crates/soundgen-seq",
+    "crates/soundgen-cli",
+    "crates/soundgen-mcp",
+    "crates/soundgen-gui",
+    "crates/soundgen-runtime",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/emil/soundgen"
+
+[workspace.dependencies]
+soundgen-core = { path = "crates/soundgen-core" }
+soundgen-fmt = { path = "crates/soundgen-fmt" }
+soundgen-io = { path = "crates/soundgen-io" }
+soundgen-seq = { path = "crates/soundgen-seq" }
+soundgen-runtime = { path = "crates/soundgen-runtime" }
+
+hound = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+cpal = "0.15"
+eframe = "0.28"
+egui = "0.28"
+egui-file-dialog = "0.6"

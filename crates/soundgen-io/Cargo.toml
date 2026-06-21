@@ -1,0 +1,15 @@
+[package]
+name = "soundgen-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+realtime = ["dep:cpal"]
+
+[dependencies]
+soundgen-core.workspace = true
+soundgen-fmt.workspace = true
+hound.workspace = true
+cpal = { workspace = true, optional = true }

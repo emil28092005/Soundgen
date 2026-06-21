@@ -1,0 +1,912 @@
+//! Main Soundgen GUI application.
+//!
+//! Layout:
+//! - Top: menu bar (File / Edit)
+//! - Below: tab bar (SFX Editor / Sequencer) + transport (Play/Stop)
+//! - Left: preset browser
+//! - Center: editor content
+//! - Bottom: status bar + virtual keyboard
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use egui_file_dialog::FileDialog;
+use soundgen_fmt::{render_spec, ChannelSpec, PresetRegistry, SoundSpec};
+use soundgen_io::{play, write_wav};
+use soundgen_seq::{render_song, Song};
+
+use crate::channel_panel::channel_panel;
+use crate::keyboard::Keyboard;
+use crate::preset_browser::PresetBrowser;
+use crate::waveform::waveform_display;
+
+// ── Undo/Redo ────────────────────────────────────────────
+
+struct UndoStack {
+    undo: Vec<SoundSpec>,
+    redo: Vec<SoundSpec>,
+    last_save: Instant,
+}
+
+impl UndoStack {
+    fn new() -> Self {
+        Self {
+            undo: vec![],
+            redo: vec![],
+            last_save: Instant::now(),
+        }
+    }
+
+    fn push(&mut self, spec: &SoundSpec) {
+        // Debounce: don't push more often than every 500ms
+        if self.last_save.elapsed() < Duration::from_millis(500) {
+            if let Some(last) = self.undo.last_mut() {
+                *last = spec.clone();
+                return;
+            }
+        }
+        self.last_save = Instant::now();
+        self.undo.push(spec.clone());
+        self.redo.clear();
+        if self.undo.len() > 50 {
+            self.undo.remove(0);
+        }
+    }
+
+    fn undo(&mut self, current: &SoundSpec) -> Option<SoundSpec> {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(current.clone());
+            Some(prev)
+        } else {
+            None
+        }
+    }
+
+    fn redo(&mut self, current: &SoundSpec) -> Option<SoundSpec> {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(current.clone());
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+// ── App State ────────────────────────────────────────────
+
+pub struct SoundgenApp {
+    spec: SoundSpec,
+    registry: PresetRegistry,
+    browser: PresetBrowser,
+    keyboard: Keyboard,
+    song: Song,
+    song_json: String,
+    song_json_error: Option<String>,
+    preview_samples: Vec<f32>,
+    preview_dirty: bool,
+    last_preview_update: Option<Instant>,
+    status: String,
+    status_time: Option<Instant>,
+    playing: Option<Arc<Mutex<soundgen_io::PlaybackHandle>>>,
+    tab: Tab,
+    file_path: String,
+    undo: UndoStack,
+    file_dialog: FileDialog,
+    export_dialog: FileDialog,
+    open_dialog: FileDialog,
+    last_keyboard_freq: f32,
+    last_keyboard_vel: u8,
+}
+
+#[derive(PartialEq)]
+enum Tab {
+    SfxEditor,
+    Sequencer,
+}
+
+impl Default for SoundgenApp {
+    fn default() -> Self {
+        let registry =
+            PresetRegistry::load_dir(std::path::Path::new("presets")).unwrap_or_else(|e| {
+                eprintln!("Warning: could not load presets: {}", e);
+                PresetRegistry::new()
+            });
+
+        let spec = registry
+            .get("jump")
+            .map(|e| e.spec.clone())
+            .unwrap_or(SoundSpec {
+                name: "new_sound".to_string(),
+                duration: 0.2,
+                sample_rate: 44100,
+                channels: vec![ChannelSpec::Pulse {
+                    duty: 50,
+                    frequency: soundgen_core::FrequencyAutomation::fixed(440.0),
+                    envelope: None,
+                    filter: None,
+                    volume: 0.5,
+                    pan: 0.0,
+                }],
+            });
+
+        let song = default_song();
+        let song_json = serde_json::to_string_pretty(&song).unwrap_or_default();
+
+        Self {
+            spec,
+            registry,
+            browser: PresetBrowser::new(),
+            keyboard: Keyboard::new(60, 2),
+            song,
+            song_json,
+            song_json_error: None,
+            preview_samples: vec![],
+            preview_dirty: true,
+            last_preview_update: None,
+            status: "Ready".to_string(),
+            status_time: None,
+            playing: None,
+            tab: Tab::SfxEditor,
+            file_path: "sound.json".to_string(),
+            undo: UndoStack::new(),
+            file_dialog: FileDialog::default(),
+            export_dialog: FileDialog::default(),
+            open_dialog: FileDialog::default(),
+            last_keyboard_freq: 440.0,
+            last_keyboard_vel: 100,
+        }
+    }
+}
+
+fn default_song() -> Song {
+    use soundgen_seq::{EnvelopeConfig, Note, Pattern, Row, TrackConfig, TrackVoice};
+    Song {
+        bpm: 120.0,
+        rows_per_beat: 4,
+        sample_rate: 44100,
+        tracks: vec![
+            TrackConfig {
+                voice: TrackVoice::Pulse { duty: 50 },
+                envelope: Some(EnvelopeConfig {
+                    attack: 0.005,
+                    decay: 0.03,
+                    sustain: 0.6,
+                    release: 0.05,
+                }),
+                volume: 0.35,
+                pan: -0.2,
+            },
+            TrackConfig {
+                voice: TrackVoice::Triangle,
+                envelope: Some(EnvelopeConfig {
+                    attack: 0.01,
+                    decay: 0.05,
+                    sustain: 0.5,
+                    release: 0.08,
+                }),
+                volume: 0.4,
+                pan: 0.3,
+            },
+        ],
+        patterns: vec![Pattern {
+            rows: vec![
+                Row {
+                    notes: vec![
+                        Some(Note::from_name("C4", 1.0).unwrap()),
+                        Some(Note::from_name("C2", 1.0).unwrap()),
+                    ],
+                },
+                Row {
+                    notes: vec![None, None],
+                },
+                Row {
+                    notes: vec![Some(Note::from_name("E4", 1.0).unwrap()), None],
+                },
+                Row {
+                    notes: vec![None, None],
+                },
+                Row {
+                    notes: vec![
+                        Some(Note::from_name("G4", 1.0).unwrap()),
+                        Some(Note::from_name("G2", 1.0).unwrap()),
+                    ],
+                },
+                Row {
+                    notes: vec![None, None],
+                },
+                Row {
+                    notes: vec![Some(Note::from_name("E4", 1.0).unwrap()), None],
+                },
+                Row {
+                    notes: vec![None, None],
+                },
+            ],
+        }],
+        pattern_order: vec![0, 0],
+    }
+}
+
+impl eframe::App for SoundgenApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Handle hotkeys
+        self.handle_hotkeys(ctx);
+
+        // Debounced preview update
+        if self.preview_dirty {
+            if let Some(last) = self.last_preview_update {
+                if last.elapsed() >= Duration::from_millis(100) {
+                    self.update_preview();
+                    self.preview_dirty = false;
+                    self.last_preview_update = None;
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            } else {
+                self.last_preview_update = Some(Instant::now());
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+
+        // Menu bar
+        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Open... (Ctrl+O)").clicked() {
+                        self.open_dialog.select_file();
+                        ui.close_menu();
+                    }
+                    if ui.button("Save... (Ctrl+S)").clicked() {
+                        self.file_dialog.save_file();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export WAV... (Ctrl+E)").clicked() {
+                        self.export_dialog.save_file();
+                        ui.close_menu();
+                    }
+                    if ui.button("New Sound").clicked() {
+                        self.new_sound();
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Edit", |ui| {
+                    ui.add_enabled_ui(self.undo.can_undo(), |ui| {
+                        if ui.button("Undo (Ctrl+Z)").clicked() {
+                            self.do_undo();
+                            ui.close_menu();
+                        }
+                    });
+                    ui.add_enabled_ui(self.undo.can_redo(), |ui| {
+                        if ui.button("Redo (Ctrl+Shift+Z)").clicked() {
+                            self.do_redo();
+                            ui.close_menu();
+                        }
+                    });
+                });
+
+                ui.menu_button("Add Channel", |ui| {
+                    if ui.button("Pulse").clicked() {
+                        self.add_channel(ChannelType::Pulse);
+                        ui.close_menu();
+                    }
+                    if ui.button("Triangle").clicked() {
+                        self.add_channel(ChannelType::Triangle);
+                        ui.close_menu();
+                    }
+                    if ui.button("Noise").clicked() {
+                        self.add_channel(ChannelType::Noise);
+                        ui.close_menu();
+                    }
+                });
+
+                ui.separator();
+
+                ui.selectable_value(&mut self.tab, Tab::SfxEditor, "SFX Editor");
+                ui.selectable_value(&mut self.tab, Tab::Sequencer, "Sequencer");
+
+                ui.separator();
+
+                // Transport
+                let play_label = if self.playing.is_some() {
+                    "⏸ Stop"
+                } else {
+                    "▶ Play"
+                };
+                if ui.button(play_label).clicked() {
+                    if self.playing.is_some() {
+                        self.stop_playback();
+                        self.set_status("Stopped".to_string());
+                    } else {
+                        self.play_current();
+                    }
+                }
+            });
+        });
+
+        // Status bar (above keyboard)
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let status_color = if self.status.starts_with("Error") {
+                    egui::Color32::from_rgb(255, 100, 100)
+                } else {
+                    egui::Color32::from_rgb(120, 180, 120)
+                };
+                ui.label(egui::RichText::new(&self.status).color(status_color));
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("{} Hz", self.spec.sample_rate))
+                        .small()
+                        .weak(),
+                );
+                if self.last_keyboard_freq > 0.0 {
+                    ui.label(
+                        egui::RichText::new(format!("Note: {:.0} Hz", self.last_keyboard_freq))
+                            .small()
+                            .weak(),
+                    );
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("Channels: {}", self.spec.channels.len()))
+                        .small()
+                        .weak(),
+                );
+                if self.undo.can_undo() {
+                    ui.label(
+                        egui::RichText::new(format!("Undo: {}", self.undo.undo.len()))
+                            .small()
+                            .weak(),
+                    );
+                }
+            });
+        });
+
+        // Keyboard panel
+        egui::TopBottomPanel::bottom("keyboard_panel")
+            .resizable(true)
+            .default_height(140.0)
+            .show(ctx, |ui| {
+                let (presses, _releases, vel) = self.keyboard.show(ui);
+
+                for midi in &presses {
+                    let freq = crate::keyboard::midi_to_freq(*midi);
+                    self.last_keyboard_freq = freq;
+                    self.last_keyboard_vel = vel;
+                    // Set frequency on first channel
+                    if !self.spec.channels.is_empty() {
+                        self.spec.channels[0] =
+                            set_channel_freq(self.spec.channels[0].clone(), freq);
+                        // Set velocity as volume
+                        self.spec.channels[0] =
+                            set_channel_vol(self.spec.channels[0].clone(), vel as f32 / 127.0);
+                    }
+                }
+
+                if !presses.is_empty() {
+                    self.play_current();
+                }
+            });
+
+        // Left panel: preset browser
+        egui::SidePanel::left("browser")
+            .resizable(true)
+            .default_width(260.0)
+            .show(ctx, |ui| {
+                let to_play = self.browser.show(ui, &self.registry);
+                if let Some(name) = to_play {
+                    if let Some(entry) = self.registry.get(&name) {
+                        self.undo.push(&self.spec);
+                        self.spec = entry.spec.clone();
+                        self.preview_dirty = true;
+                        self.status = format!("Loaded: {}", name);
+                        self.play_current();
+                    }
+                }
+
+                ui.separator();
+
+                let selected_name = self.browser.selected.clone();
+                if let Some(name) = &selected_name {
+                    let entry = self.registry.get(name).cloned();
+                    if let Some(entry) = entry {
+                        let spec = entry.spec.clone();
+                        let display_name = entry.name.clone();
+                        let dur = entry.spec.duration;
+                        let nch = entry.spec.channels.len();
+                        let sr = entry.spec.sample_rate;
+                        ui.group(|ui| {
+                            ui.heading(display_name);
+                            ui.label(format!("Duration: {:.2}s", dur));
+                            ui.label(format!("Channels: {}", nch));
+                            if ui.button("Load into editor").clicked() {
+                                self.undo.push(&self.spec);
+                                self.spec = spec.clone();
+                                self.preview_dirty = true;
+                                self.status = format!("Loaded: {}", name);
+                            }
+                            if ui.button("▶ Play preset").clicked() {
+                                let samples = render_spec(&spec);
+                                self.start_playback(samples, sr);
+                            }
+                        });
+                    }
+                }
+            });
+
+        // Central panel: editor
+        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+            Tab::SfxEditor => self.show_sfx_editor(ui),
+            Tab::Sequencer => self.show_sequencer(ui),
+        });
+
+        // Handle file dialogs
+        self.handle_file_dialogs(ctx);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ChannelType {
+    Pulse,
+    Triangle,
+    Noise,
+}
+
+impl SoundgenApp {
+    fn handle_hotkeys(&mut self, ctx: &egui::Context) {
+        let modifiers = ctx.input(|i| i.modifiers);
+        let ctrl = modifiers.ctrl || modifiers.command;
+
+        // Space: play/stop
+        if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            if self.playing.is_some() {
+                self.stop_playback();
+                self.set_status("Stopped".to_string());
+            } else {
+                self.play_current();
+            }
+        }
+
+        // Ctrl+S: save
+        if ctrl && ctx.input(|i| i.key_pressed(egui::Key::S)) {
+            self.file_dialog.save_file();
+        }
+
+        // Ctrl+O: open
+        if ctrl && ctx.input(|i| i.key_pressed(egui::Key::O)) {
+            self.open_dialog.select_file();
+        }
+
+        // Ctrl+E: export WAV
+        if ctrl && ctx.input(|i| i.key_pressed(egui::Key::E)) {
+            self.export_dialog.save_file();
+        }
+
+        // Ctrl+Z: undo, Ctrl+Shift+Z: redo
+        if ctrl && ctx.input(|i| i.key_pressed(egui::Key::Z)) {
+            if modifiers.shift {
+                self.do_redo();
+            } else {
+                self.do_undo();
+            }
+        }
+    }
+
+    fn handle_file_dialogs(&mut self, ctx: &egui::Context) {
+        // Save dialog
+        self.file_dialog.update(ctx);
+        if let Some(path) = self.file_dialog.take_selected() {
+            let json = serde_json::to_string_pretty(&self.spec).unwrap_or_default();
+            match std::fs::write(&path, json) {
+                Ok(()) => {
+                    self.file_path = path.display().to_string();
+                    self.set_status(format!("Saved to {}", path.display()));
+                }
+                Err(e) => self.set_status(format!("Save error: {}", e)),
+            }
+        }
+
+        // Open dialog
+        self.open_dialog.update(ctx);
+        if let Some(path) = self.open_dialog.take_selected() {
+            match std::fs::read_to_string(&path) {
+                Ok(content) => match serde_json::from_str::<SoundSpec>(&content) {
+                    Ok(spec) => {
+                        self.undo.push(&self.spec);
+                        self.spec = spec;
+                        self.file_path = path.display().to_string();
+                        self.preview_dirty = true;
+                        self.set_status(format!("Loaded from {}", path.display()));
+                    }
+                    Err(e) => self.set_status(format!("Parse error: {}", e)),
+                },
+                Err(e) => self.set_status(format!("Load error: {}", e)),
+            }
+        }
+
+        // Export dialog
+        self.export_dialog.update(ctx);
+        if let Some(path) = self.export_dialog.take_selected() {
+            let samples = render_spec(&self.spec);
+            match write_wav(&path, &samples, self.spec.sample_rate) {
+                Ok(()) => self.set_status(format!("Exported to {}", path.display())),
+                Err(e) => self.set_status(format!("Export error: {}", e)),
+            }
+        }
+    }
+
+    fn show_sfx_editor(&mut self, ui: &mut egui::Ui) {
+        // Sound properties
+        ui.horizontal(|ui| {
+            ui.label("Name:");
+            ui.text_edit_singleline(&mut self.spec.name);
+            ui.separator();
+            ui.label("Duration:");
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.spec.duration, 0.01..=10.0)
+                        .suffix("s")
+                        .fixed_decimals(2),
+                )
+                .changed()
+            {
+                self.mark_dirty();
+            }
+        });
+
+        ui.separator();
+
+        // Channel controls
+        let total = self.spec.channels.len();
+        let mut to_remove: Option<usize> = None;
+        let mut to_dup: Option<usize> = None;
+        let mut to_move_up: Option<usize> = None;
+        let mut to_move_down: Option<usize> = None;
+        let mut any_changed = false;
+
+        for (i, channel) in self.spec.channels.iter_mut().enumerate() {
+            let edit = channel_panel(ui, channel, i, total, "ch");
+            if edit.changed {
+                any_changed = true;
+            }
+            if edit.deleted {
+                to_remove = Some(i);
+            }
+            if edit.duplicated {
+                to_dup = Some(i);
+            }
+            if edit.moved_up {
+                to_move_up = Some(i);
+            }
+            if edit.moved_down {
+                to_move_down = Some(i);
+            }
+        }
+
+        if any_changed {
+            self.mark_dirty();
+        }
+
+        // Process channel edits
+        if let Some(idx) = to_remove {
+            self.undo.push(&self.spec);
+            self.spec.channels.remove(idx);
+            self.mark_dirty();
+        }
+        if let Some(idx) = to_dup {
+            self.undo.push(&self.spec);
+            let dup = self.spec.channels[idx].clone();
+            // Adjust name if possible
+            self.spec.channels.insert(idx + 1, dup);
+            self.mark_dirty();
+        }
+        if let Some(idx) = to_move_up {
+            if idx > 0 {
+                self.undo.push(&self.spec);
+                self.spec.channels.swap(idx, idx - 1);
+                self.mark_dirty();
+            }
+        }
+        if let Some(idx) = to_move_down {
+            if idx < total - 1 {
+                self.undo.push(&self.spec);
+                self.spec.channels.swap(idx, idx + 1);
+                self.mark_dirty();
+            }
+        }
+
+        ui.separator();
+
+        // Waveform preview
+        ui.heading("Preview");
+        let preview_dur = self.spec.duration;
+        waveform_display(ui, &self.preview_samples, preview_dur, 80.0);
+
+        ui.horizontal(|ui| {
+            if ui.button("▶ Play").on_hover_text("Space").clicked() {
+                self.play_current();
+            }
+            if ui
+                .button("⟳ Refresh")
+                .on_hover_text("Force re-render")
+                .clicked()
+            {
+                self.update_preview();
+            }
+            if ui.button("Export WAV").on_hover_text("Ctrl+E").clicked() {
+                self.export_dialog.save_file();
+            }
+        });
+    }
+
+    fn show_sequencer(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Sequencer (Song)");
+
+        ui.horizontal(|ui| {
+            ui.label("BPM:");
+            ui.add(egui::Slider::new(&mut self.song.bpm, 60.0..=240.0));
+            ui.separator();
+            ui.label("Rows/beat:");
+            ui.add(egui::Slider::new(&mut self.song.rows_per_beat, 1..=16));
+        });
+
+        ui.separator();
+
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "Tracks: {} · Patterns: {} · Duration: {:.1}s",
+                self.song.tracks.len(),
+                self.song.patterns.len(),
+                self.song.duration()
+            ));
+        });
+
+        ui.separator();
+
+        // Action buttons
+        ui.horizontal(|ui| {
+            if ui.button("Format JSON").clicked() {
+                self.song_json = serde_json::to_string_pretty(&self.song).unwrap_or_default();
+                self.song_json_error = None;
+            }
+            if ui.button("Validate").clicked() {
+                match serde_json::from_str::<Song>(&self.song_json) {
+                    Ok(_) => {
+                        self.song_json_error = None;
+                        self.set_status("JSON valid".to_string());
+                    }
+                    Err(e) => {
+                        self.song_json_error = Some(format!("{}", e));
+                    }
+                }
+            }
+            if ui.button("New Song").clicked() {
+                self.song = default_song();
+                self.song_json = serde_json::to_string_pretty(&self.song).unwrap_or_default();
+                self.song_json_error = None;
+            }
+            if ui.button("Apply JSON").clicked() {
+                match serde_json::from_str::<Song>(&self.song_json) {
+                    Ok(song) => {
+                        self.song = song;
+                        self.song_json_error = None;
+                        self.set_status("Song updated".to_string());
+                    }
+                    Err(e) => {
+                        self.song_json_error = Some(format!("{}", e));
+                    }
+                }
+            }
+            if ui.button("▶ Play Song").clicked() {
+                let samples = render_song(&self.song);
+                self.start_playback(samples, self.song.sample_rate);
+            }
+            if ui.button("Export Song WAV").clicked() {
+                let samples = render_song(&self.song);
+                let path = std::path::Path::new("song_export.wav");
+                match write_wav(path, &samples, self.song.sample_rate) {
+                    Ok(()) => self.set_status(format!("Exported to {}", path.display())),
+                    Err(e) => self.set_status(format!("Export error: {}", e)),
+                }
+            }
+        });
+
+        // Show error
+        if let Some(err) = &self.song_json_error {
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 100, 100),
+                format!("Error: {}", err),
+            );
+        }
+
+        ui.separator();
+
+        // JSON editor
+        egui::ScrollArea::vertical()
+            .id_source("song_json")
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.song_json)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(20),
+                );
+            });
+    }
+
+    // ── Playback ──────────────────────────────────────────
+
+    fn play_current(&mut self) {
+        let samples = render_spec(&self.spec);
+        self.preview_samples = downsample_for_display(&samples);
+        self.start_playback(samples, self.spec.sample_rate);
+    }
+
+    fn start_playback(&mut self, samples: Vec<f32>, sample_rate: u32) {
+        // Stop any previous playback first (prevents Drop from blocking)
+        self.stop_playback();
+        match play(&samples, sample_rate) {
+            Ok(handle) => {
+                self.playing = Some(Arc::new(Mutex::new(handle)));
+                self.set_status(format!("Playing '{}'...", self.spec.name));
+            }
+            Err(e) => {
+                self.set_status(format!("Playback error: {}", e));
+            }
+        }
+    }
+
+    fn stop_playback(&mut self) {
+        if let Some(h) = self.playing.take() {
+            if let Ok(mut guard) = h.lock() {
+                guard.stop();
+            }
+        }
+    }
+
+    // ── Preview ───────────────────────────────────────────
+
+    fn mark_dirty(&mut self) {
+        self.preview_dirty = true;
+    }
+
+    fn update_preview(&mut self) {
+        let samples = render_spec(&self.spec);
+        self.preview_samples = downsample_for_display(&samples);
+    }
+
+    // ── File operations ───────────────────────────────────
+
+    fn new_sound(&mut self) {
+        self.undo.push(&self.spec);
+        self.spec = SoundSpec {
+            name: "new_sound".to_string(),
+            duration: 0.2,
+            sample_rate: 44100,
+            channels: vec![ChannelSpec::Pulse {
+                duty: 50,
+                frequency: soundgen_core::FrequencyAutomation::fixed(440.0),
+                envelope: None,
+                filter: None,
+                volume: 0.5,
+                pan: 0.0,
+            }],
+        };
+        self.mark_dirty();
+        self.set_status("New sound".to_string());
+    }
+
+    // ── Undo/Redo ─────────────────────────────────────────
+
+    fn do_undo(&mut self) {
+        if let Some(prev) = self.undo.undo(&self.spec) {
+            self.spec = prev;
+            self.mark_dirty();
+            self.set_status("Undo".to_string());
+        }
+    }
+
+    fn do_redo(&mut self) {
+        if let Some(next) = self.undo.redo(&self.spec) {
+            self.spec = next;
+            self.mark_dirty();
+            self.set_status("Redo".to_string());
+        }
+    }
+
+    // ── Channels ──────────────────────────────────────────
+
+    fn add_channel(&mut self, ch_type: ChannelType) {
+        self.undo.push(&self.spec);
+        match ch_type {
+            ChannelType::Pulse => {
+                self.spec.channels.push(ChannelSpec::Pulse {
+                    duty: 50,
+                    frequency: soundgen_core::FrequencyAutomation::fixed(440.0),
+                    envelope: None,
+                    filter: None,
+                    volume: 0.5,
+                    pan: 0.0,
+                });
+            }
+            ChannelType::Triangle => {
+                self.spec.channels.push(ChannelSpec::Triangle {
+                    frequency: soundgen_core::FrequencyAutomation::fixed(220.0),
+                    envelope: None,
+                    filter: None,
+                    volume: 0.4,
+                    pan: 0.0,
+                });
+            }
+            ChannelType::Noise => {
+                self.spec.channels.push(ChannelSpec::Noise {
+                    mode: "white".to_string(),
+                    frequency: 8000.0,
+                    envelope: None,
+                    filter: None,
+                    volume: 0.3,
+                    pan: 0.0,
+                });
+            }
+        }
+        self.mark_dirty();
+    }
+
+    // ── Status ────────────────────────────────────────────
+
+    fn set_status(&mut self, msg: String) {
+        self.status = msg;
+        self.status_time = Some(Instant::now());
+    }
+}
+
+// ── Helpers ──────────────────────────────────────────────
+
+fn set_channel_freq(mut ch: ChannelSpec, freq: f32) -> ChannelSpec {
+    match &mut ch {
+        ChannelSpec::Pulse { frequency, .. } => {
+            frequency.start = freq;
+            frequency.end = freq;
+        }
+        ChannelSpec::Triangle { frequency, .. } => {
+            frequency.start = freq;
+            frequency.end = freq;
+        }
+        ChannelSpec::Noise { .. } => {}
+    }
+    ch
+}
+
+fn set_channel_vol(mut ch: ChannelSpec, vol: f32) -> ChannelSpec {
+    match &mut ch {
+        ChannelSpec::Pulse { volume, .. } => *volume = vol,
+        ChannelSpec::Triangle { volume, .. } => *volume = vol,
+        ChannelSpec::Noise { volume, .. } => *volume = vol,
+    }
+    ch
+}
+
+fn downsample_for_display(samples: &[f32]) -> Vec<f32> {
+    // Interleaved stereo → mono
+    let mono: Vec<f32> = samples.iter().step_by(2).cloned().collect();
+    let target_len = 1500usize;
+    if mono.len() > target_len {
+        let step = mono.len() / target_len;
+        mono.iter()
+            .step_by(step)
+            .take(target_len)
+            .cloned()
+            .collect()
+    } else {
+        mono
+    }
+}
